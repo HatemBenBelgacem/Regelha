@@ -56,7 +56,11 @@ pub fn AppLayout() -> impl IntoView {
                 // Ohne das ruft Suspense dieses Closure beim SSR mehrfach auf, das Dashboard erzeugt
                 // doppelte Ressourcen und die Hydration im Browser bricht mit einer Panic ab.
                 effective_user.map(|user_opt| Unsuspend::new(move || match user_opt {
-                    Some(user) => view! {
+                    Some(user) => {
+                        let ist_admin = user.ist_admin;
+                        // Angemeldeter Benutzer für die Seiten (z.B. Benutzerverwaltung: eigenes Konto erkennen)
+                        provide_context(user.clone());
+                        view! {
                         <div class="min-h-screen flex flex-col bg-[#F8FAFC] text-base-content">
                             // 1. Header inkl. Menüband
                             <Header user=user on_logout=on_logout/>
@@ -85,11 +89,12 @@ pub fn AppLayout() -> impl IntoView {
                                 // liegt darunter (z-10) und ist genau so hoch wie der restliche Bildschirm.
                                 <div class="drawer-side z-30 lg:z-10 lg:top-14 lg:h-[calc(100vh_-_3.5rem)]">
                                     <label for="app-sideboard-drawer" aria-label="Navigation schließen" class="drawer-overlay"></label>
-                                    <Sideboard on_navigate=close_drawer/>
+                                    <Sideboard on_navigate=close_drawer ist_admin=ist_admin/>
                                 </div>
                             </div>
                         </div>
-                    }.into_any(),
+                        }.into_any()
+                    }
                     None => view! {
                         <LoginMaske on_authenticated=on_authenticated/>
                     }.into_any(),

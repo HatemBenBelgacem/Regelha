@@ -1,5 +1,6 @@
 pub mod aufgaben;
 pub mod auth;
+pub mod benutzer;
 pub mod budget;
 pub mod chat;
 #[cfg(feature = "ssr")]
@@ -20,6 +21,14 @@ pub fn register_server_functions() {
     register_explicit::<auth::LoginUser>();
     register_explicit::<auth::RegisterUser>();
     register_explicit::<auth::LogoutUser>();
+
+    // Benutzerverwaltung
+    register_explicit::<benutzer::GetBenutzerListe>();
+    register_explicit::<benutzer::AddBenutzer>();
+    register_explicit::<benutzer::UpdateBenutzer>();
+    register_explicit::<benutzer::SetzeBenutzerPasswort>();
+    register_explicit::<benutzer::DeleteBenutzer>();
+    register_explicit::<benutzer::AendereEigenesPasswort>();
 
     // Budget / Finanzen Server Functions
     register_explicit::<budget::GetDashboardKennzahlen>();

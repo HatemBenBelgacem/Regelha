@@ -4,9 +4,13 @@ use uuid::Uuid;
 use crate::backend::kategorien::{
     add_kategorie, delete_kategorie, get_kategorien, update_kategorie, Kategorie,
 };
+use crate::backend::auth::MIN_PASSWORT_LEN;
+use crate::backend::benutzer::aendere_eigenes_passwort;
+use crate::components::benutzerverwaltung::fehlertext;
 use crate::components::modal::Modal;
 
-/// Einstellungsseite. Enthält die Verwaltung der Kategorien für Fixkosten und Fixeinnahmen.
+/// Einstellungsseite. Enthält die Verwaltung der Kategorien für Fixkosten und Fixeinnahmen
+/// und das eigene Konto (Passwort ändern).
 #[component]
 pub fn EinstellungenSection() -> impl IntoView {
     let (name_input, set_name_input) = signal(String::new());
@@ -272,7 +276,109 @@ pub fn EinstellungenSection() -> impl IntoView {
                         </Suspense>
                     </div>
                 </div>
+
+                <div class="divider my-0"></div>
+
+                <MeinKonto/>
             </div>
         </section>
+    }
+}
+
+/// Eigenes Passwort ändern (für alle angemeldeten Benutzer).
+#[component]
+fn MeinKonto() -> impl IntoView {
+    let (altes, set_altes) = signal(String::new());
+    let (neues, set_neues) = signal(String::new());
+    let (wiederholung, set_wiederholung) = signal(String::new());
+    let (meldung, set_meldung) = signal(Option::<(bool, String)>::None);
+
+    let passwort_action = Action::new(move |(alt, neu): &(String, String)| {
+        let (alt, neu) = (alt.clone(), neu.clone());
+        async move { aendere_eigenes_passwort(alt, neu).await }
+    });
+
+    Effect::new(move |_| {
+        if let Some(res) = passwort_action.value().get() {
+            match res {
+                Ok(()) => {
+                    set_altes.set(String::new());
+                    set_neues.set(String::new());
+                    set_wiederholung.set(String::new());
+                    set_meldung.set(Some((true, "Passwort geändert.".to_string())));
+                }
+                Err(e) => set_meldung.set(Some((false, fehlertext(&e)))),
+            }
+        }
+    });
+
+    let on_submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let neu = neues.get();
+        if neu.chars().count() < MIN_PASSWORT_LEN {
+            set_meldung.set(Some((
+                false,
+                format!("Das neue Passwort muss mindestens {MIN_PASSWORT_LEN} Zeichen lang sein."),
+            )));
+            return;
+        }
+        if neu != wiederholung.get() {
+            set_meldung.set(Some((false, "Die neuen Passwörter stimmen nicht überein.".to_string())));
+            return;
+        }
+        set_meldung.set(None);
+        passwort_action.dispatch((altes.get(), neu));
+    };
+
+    view! {
+        <div class="space-y-4">
+            <div>
+                <h3 class="font-semibold text-base sm:text-lg">"Mein Konto"</h3>
+                <p class="text-xs sm:text-sm text-base-content/70">"Eigenes Passwort ändern"</p>
+            </div>
+            <form on:submit=on_submit class="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-3xl">
+                <input
+                    type="password"
+                    placeholder="Bisheriges Passwort"
+                    autocomplete="current-password"
+                    class="input input-bordered w-full"
+                    prop:value=move || altes.get()
+                    on:input=move |ev| set_altes.set(event_target_value(&ev))
+                    required
+                />
+                <input
+                    type="password"
+                    placeholder="Neues Passwort"
+                    autocomplete="new-password"
+                    class="input input-bordered w-full"
+                    prop:value=move || neues.get()
+                    on:input=move |ev| set_neues.set(event_target_value(&ev))
+                    required
+                />
+                <input
+                    type="password"
+                    placeholder="Neues Passwort wiederholen"
+                    autocomplete="new-password"
+                    class="input input-bordered w-full"
+                    prop:value=move || wiederholung.get()
+                    on:input=move |ev| set_wiederholung.set(event_target_value(&ev))
+                    required
+                />
+                {move || meldung.get().map(|(ok, text)| view! {
+                    <div class=if ok { "alert alert-success py-2 text-sm sm:col-span-3" } else { "alert alert-warning py-2 text-sm sm:col-span-3" }>
+                        <span>{text}</span>
+                    </div>
+                })}
+                <div class="sm:col-span-3">
+                    <button
+                        type="submit"
+                        class="btn btn-primary"
+                        disabled=move || passwort_action.pending().get()
+                    >
+                        "Passwort ändern"
+                    </button>
+                </div>
+            </form>
+        </div>
     }
 }

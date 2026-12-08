@@ -29,7 +29,9 @@ npm install                                                             # Tailwi
 - Es gibt **keinen `migrations/`-Ordner**: das Schema steht in `src/backend/db.rs::run_schema_init`
   (`CREATE TABLE IF NOT EXISTS …`). Schemaänderungen dort rückwärtskompatibel ergänzen
   (`ALTER TABLE … ADD COLUMN IF NOT EXISTS`), bestehende Daten nicht löschen.
-- Testbenutzer im In-Memory-Modus: `admin/admin123`, `anna/anna123`, `lukas/lukas123`.
+- Testbenutzer im In-Memory-Modus: `admin/admin123` (Administrator), `anna/anna123`, `lukas/lukas123`.
+- Rollen: Spalten `benutzer.ist_admin` und `benutzer.aktiv`. Deaktivierte Konten können sich nicht anmelden.
+  Gibt es keinen aktiven Admin, wird `admin` beim Start automatisch Administrator.
 
 ## Aufbau
 
@@ -37,11 +39,12 @@ npm install                                                             # Tailwi
 src/
 ├── main.rs            Axum-Server, PORT von Railway, PgPool als Leptos-Kontext
 ├── lib.rs             Module, hydrate()
-├── app.rs             shell(), Routen: / (Startseite mit allen Modulen) · /dashboard · /buchungen · /fixkosten · /monatskosten · /schulden · /aufgaben · /fasten · /kontakte · /chat · /einstellungen
+├── app.rs             shell(), Routen: / (Startseite mit allen Modulen) · /dashboard · /buchungen · /fixkosten · /monatskosten · /schulden · /aufgaben · /fasten · /kontakte · /chat · /einstellungen · /benutzer
 ├── backend/
 │   ├── mod.rs         register_server_functions() – jede neue #[server]-Funktion hier eintragen!
 │   ├── db.rs          Pool, Datenbank anlegen, Tabellen erstellen          [ssr]
-│   ├── auth.rs        Anmeldung, Sitzung, Passwort-Hash
+│   ├── auth.rs        Anmeldung, Sitzung, Passwort-Hash, require_admin()
+│   ├── benutzer.rs    Benutzerverwaltung (nur Admins): anlegen, Rolle/Status, Passwort zurücksetzen, löschen; eigenes Passwort ändern
 │   ├── budget.rs      Buchungen, Fixkosten und Fixeinnahmen (Art: Ausgabe/Einnahme, optionale Kategorie), Dashboard-Kennzahlen
 │   ├── kategorien.rs  Kategorien für Fixkosten/Fixeinnahmen (eigene Tabelle `kategorien`, Verwaltung unter Einstellungen)
 │   ├── aufgaben.rs    Aufgaben
@@ -50,7 +53,7 @@ src/
 │   ├── rueckzahlungen.rs  Rückzahlungen (Datum, Betrag, Kontakt N:1), Reiter in der Schuld-Detailansicht
 │   ├── fasten.rs      Fasten (Beginn, Ende als Zeitpunkt; Dauer wird berechnet)
 │   └── chat.rs        Direkt- und Gruppenchats, Live-Abfrage, Tipp-Anzeige
-└── components/        app_layout, header, sideboard, startseite, dashboard, buchungen, fixkosten, monatskosten, schulden, rueckzahlungen, aufgaben, fasten, kontakte, chat, login, einstellungen
+└── components/        app_layout, header, sideboard, startseite, dashboard, buchungen, fixkosten, monatskosten, schulden, rueckzahlungen, aufgaben, fasten, kontakte, chat, login, einstellungen, benutzerverwaltung
 style/tailwind.css     Tailwind-Einstieg, Farben (Primär #004445, Palette in style/tailwind.css)
 ```
 

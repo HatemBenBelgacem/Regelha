@@ -1,5 +1,6 @@
 pub mod app_layout;
 pub mod aufgaben;
+pub mod benutzerverwaltung;
 pub mod buchungen;
 pub mod chat;
 pub mod dashboard;

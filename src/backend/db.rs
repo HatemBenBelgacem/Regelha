@@ -56,6 +56,17 @@ async fn run_schema_init(pool: &PgPool) -> Result<(), sqlx::Error> {
     .execute(pool)
     .await?;
 
+    // Benutzerverwaltung: Rolle (Administrator) und Status (aktiv/deaktiviert), rückwärtskompatibel ergänzt
+    sqlx::query(
+        r#"
+        ALTER TABLE benutzer
+            ADD COLUMN IF NOT EXISTS ist_admin BOOLEAN NOT NULL DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS aktiv BOOLEAN NOT NULL DEFAULT TRUE;
+        "#,
+    )
+    .execute(pool)
+    .await?;
+
     // Admin-Konto "admin". Ist ADMIN_PASSWORD gesetzt, gilt es als maßgeblich und wird bei jedem Start übernommen.
     // Ohne ADMIN_PASSWORD wird das Konto nur angelegt, wenn es fehlt. Bestehende Passwörter bleiben unverändert.
     let default_admin_id = crate::backend::auth::default_admin_uuid();
@@ -90,6 +101,17 @@ async fn run_schema_init(pool: &PgPool) -> Result<(), sqlx::Error> {
     } else {
         log!("Warnung: ADMIN_PASSWORD ist nicht gesetzt. Das Konto \"admin\" wird nicht angelegt oder geändert.");
     }
+
+    // Gibt es keinen aktiven Administrator (z.B. nach dem Update), wird das Konto "admin" Administrator.
+    sqlx::query(
+        r#"
+        UPDATE benutzer SET ist_admin = TRUE, aktiv = TRUE
+        WHERE benutzername = 'admin'
+          AND NOT EXISTS (SELECT 1 FROM benutzer WHERE ist_admin AND aktiv);
+        "#,
+    )
+    .execute(pool)
+    .await?;
 
     // Beispiel-Chatteilnehmer nur in der Entwicklung anlegen, falls sie fehlen
     for (uid_u128, uname) in [

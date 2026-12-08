@@ -8,6 +8,8 @@ use crate::components::push::PushBenachrichtigungen;
 pub fn Sideboard(
     /// Wird bei jedem Klick auf einen Menüpunkt aufgerufen (schliesst den Drawer auf dem Smartphone)
     on_navigate: Callback<()>,
+    /// Administratoren sehen zusätzlich den Menüpunkt "Benutzerverwaltung"
+    ist_admin: bool,
 ) -> impl IntoView {
     let url = use_url();
     // Ungelesene Chats (kommt aus AppLayout), für den Zähler am Menüpunkt "Chat"
@@ -165,6 +167,18 @@ pub fn Sideboard(
                             <span>"Einstellungen"</span>
                         </a>
                     </li>
+
+                    // Benutzerverwaltung (nur für Administratoren)
+                    {ist_admin.then(|| view! {
+                        <li class="mt-1">
+                            <a href="/benutzer" on:click=move |_| on_navigate.run(()) class=move || nav_link_class("/benutzer")>
+                                <svg xmlns="http://www.w3.org/2000/svg" class=move || nav_icon_class("/benutzer") fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                                </svg>
+                                <span>"Benutzerverwaltung"</span>
+                            </a>
+                        </li>
+                    })}
                 </ul>
             </div>
 

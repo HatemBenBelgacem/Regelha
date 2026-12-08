@@ -6,7 +6,16 @@ use uuid::Uuid;
 pub struct AuthUser {
     pub id: Uuid,
     pub benutzername: String,
+    /// Administratoren dürfen Benutzer verwalten (Seite "Benutzerverwaltung").
+    #[serde(default)]
+    pub ist_admin: bool,
 }
+
+/// Mindestlänge für Passwörter (Registrierung, Benutzerverwaltung, Passwort ändern).
+pub const MIN_PASSWORT_LEN: usize = 4;
+
+/// Mindestlänge für Benutzernamen.
+pub const MIN_BENUTZERNAME_LEN: usize = 3;
 
 #[cfg(feature = "ssr")]
 pub fn default_admin_uuid() -> Uuid {
@@ -238,6 +247,8 @@ pub(crate) mod store {
         pub id: Uuid,
         pub benutzername: String,
         pub passwort_hash: String,
+        pub ist_admin: bool,
+        pub aktiv: bool,
     }
 
     pub static USERS_MEMORY: LazyLock<Mutex<Vec<StoredUser>>> = LazyLock::new(|| {
@@ -249,6 +260,8 @@ pub(crate) mod store {
                 id: default_admin_uuid(),
                 benutzername: "admin".to_string(),
                 passwort_hash: hash_password(&passwort),
+                ist_admin: true,
+                aktiv: true,
             });
         }
         if let Some(passwort) = dev_standardpasswort("anna") {
@@ -256,6 +269,8 @@ pub(crate) mod store {
                 id: Uuid::from_u128(0x00000000_0000_4000_8000_000000000002),
                 benutzername: "anna".to_string(),
                 passwort_hash: hash_password(passwort),
+                ist_admin: false,
+                aktiv: true,
             });
         }
         if let Some(passwort) = dev_standardpasswort("lukas") {
@@ -263,6 +278,8 @@ pub(crate) mod store {
                 id: Uuid::from_u128(0x00000000_0000_4000_8000_000000000003),
                 benutzername: "lukas".to_string(),
                 passwort_hash: hash_password(passwort),
+                ist_admin: false,
+                aktiv: true,
             });
         }
         Mutex::new(users)
@@ -311,6 +328,36 @@ pub async fn require_current_user() -> Result<AuthUser, ServerFnError> {
     }
 }
 
+/// Wie `require_current_user`, verlangt aber Administratorrechte.
+#[cfg(feature = "ssr")]
+pub async fn require_admin() -> Result<AuthUser, ServerFnError> {
+    let user = require_current_user().await?;
+    if user.ist_admin {
+        Ok(user)
+    } else {
+        Err(ServerFnError::new(
+            "Keine Berechtigung. Nur Administratoren dürfen Benutzer verwalten.",
+        ))
+    }
+}
+
+#[cfg(feature = "ssr")]
+pub(crate) async fn run_blocking_hash(passwort: String) -> Result<String, ServerFnError> {
+    run_blocking(move || hash_password(&passwort)).await
+}
+
+#[cfg(feature = "ssr")]
+pub(crate) async fn run_blocking_verify(
+    benutzername: String,
+    passwort: String,
+    gespeichert: String,
+) -> Result<bool, ServerFnError> {
+    run_blocking(move || {
+        verify_password(&benutzername, &passwort, &gespeichert) != PasswortPruefung::Falsch
+    })
+    .await
+}
+
 #[server(
     GetCurrentUser,
     "/api",
@@ -326,7 +373,7 @@ pub async fn get_current_user() -> Result<Option<AuthUser>, ServerFnError> {
             if let Some(user_id) = verify_signed_session_token(&token) {
                 if let Some(pool) = use_context::<PgPool>() {
                     let row_opt = sqlx::query(
-                        "SELECT id, benutzername FROM benutzer WHERE id = $1",
+                        "SELECT id, benutzername, ist_admin FROM benutzer WHERE id = $1 AND aktiv",
                     )
                     .bind(user_id)
                     .fetch_optional(&pool)
@@ -337,15 +384,20 @@ pub async fn get_current_user() -> Result<Option<AuthUser>, ServerFnError> {
                     return Ok(row_opt.map(|r| AuthUser {
                         id: r.get("id"),
                         benutzername: r.get("benutzername"),
+                        ist_admin: r.get("ist_admin"),
                     }));
                 }
                 let guard = store::USERS_MEMORY
                     .lock()
                     .map_err(|_| ServerFnError::new("Speicher-Lock fehlgeschlagen"))?;
-                return Ok(guard.iter().find(|u| u.id == user_id).map(|u| AuthUser {
-                    id: u.id,
-                    benutzername: u.benutzername.clone(),
-                }));
+                return Ok(guard
+                    .iter()
+                    .find(|u| u.id == user_id && u.aktiv)
+                    .map(|u| AuthUser {
+                        id: u.id,
+                        benutzername: u.benutzername.clone(),
+                        ist_admin: u.ist_admin,
+                    }));
             }
         }
     }
@@ -373,10 +425,10 @@ pub async fn login_user(
     {
         use sqlx::{PgPool, Row};
 
-        // (Benutzer, gespeicherter Hash); bei unbekanntem Namen gegen Dummy-Hash prüfen
+        // (Benutzer, aktiv?, gespeicherter Hash); bei unbekanntem Namen gegen Dummy-Hash prüfen
         let (kandidat, gespeichert) = if let Some(pool) = use_context::<PgPool>() {
             let row_opt = sqlx::query(
-                "SELECT id, benutzername, passwort_hash FROM benutzer WHERE benutzername = $1",
+                "SELECT id, benutzername, passwort_hash, ist_admin, aktiv FROM benutzer WHERE benutzername = $1",
             )
             .bind(&username)
             .fetch_optional(&pool)
@@ -385,10 +437,14 @@ pub async fn login_user(
 
             match row_opt {
                 Some(row) => (
-                    Some(AuthUser {
-                        id: row.get("id"),
-                        benutzername: row.get("benutzername"),
-                    }),
+                    Some((
+                        AuthUser {
+                            id: row.get("id"),
+                            benutzername: row.get("benutzername"),
+                            ist_admin: row.get("ist_admin"),
+                        },
+                        row.get::<bool, _>("aktiv"),
+                    )),
                     row.get::<String, _>("passwort_hash"),
                 ),
                 None => (None, DUMMY_HASH.clone()),
@@ -399,10 +455,14 @@ pub async fn login_user(
                 .map_err(|_| ServerFnError::new("Speicher-Lock fehlgeschlagen"))?;
             match guard.iter().find(|u| u.benutzername == username) {
                 Some(u) => (
-                    Some(AuthUser {
-                        id: u.id,
-                        benutzername: u.benutzername.clone(),
-                    }),
+                    Some((
+                        AuthUser {
+                            id: u.id,
+                            benutzername: u.benutzername.clone(),
+                            ist_admin: u.ist_admin,
+                        },
+                        u.aktiv,
+                    )),
                     u.passwort_hash.clone(),
                 ),
                 None => (None, DUMMY_HASH.clone()),
@@ -413,6 +473,16 @@ pub async fn login_user(
             let (name, pw, hash) = (username.clone(), passwort.clone(), gespeichert.clone());
             run_blocking(move || verify_password(&name, &pw, &hash)).await?
         };
+
+        // Deaktivierte Konten erst nach korrektem Passwort melden (verrät sonst, ob es den Namen gibt)
+        if let (Some((_, false)), PasswortPruefung::Korrekt | PasswortPruefung::KorrektVeraltet) =
+            (&kandidat, &pruefung)
+        {
+            return Err(ServerFnError::new(
+                "Dieses Konto ist deaktiviert. Bitte an einen Administrator wenden.",
+            ));
+        }
+        let kandidat = kandidat.map(|(user, _)| user);
 
         let authenticated_user = match (kandidat, pruefung) {
             (Some(user), PasswortPruefung::Korrekt) => Some(user),
@@ -458,6 +528,31 @@ pub async fn login_user(
     }
 }
 
+/// Prüft die Regeln für Benutzernamen (Länge in Zeichen, keine Leerzeichen).
+pub fn pruefe_benutzername(benutzername: &str) -> Result<(), ServerFnError> {
+    if benutzername.chars().count() < MIN_BENUTZERNAME_LEN {
+        return Err(ServerFnError::new(format!(
+            "Der Benutzername muss mindestens {MIN_BENUTZERNAME_LEN} Zeichen lang sein."
+        )));
+    }
+    if benutzername.chars().any(char::is_whitespace) {
+        return Err(ServerFnError::new(
+            "Der Benutzername darf keine Leerzeichen enthalten.",
+        ));
+    }
+    Ok(())
+}
+
+/// Prüft die Mindestlänge eines Passworts (in Zeichen).
+pub fn pruefe_passwort(passwort: &str) -> Result<(), ServerFnError> {
+    if passwort.chars().count() < MIN_PASSWORT_LEN {
+        return Err(ServerFnError::new(format!(
+            "Das Passwort muss mindestens {MIN_PASSWORT_LEN} Zeichen lang sein."
+        )));
+    }
+    Ok(())
+}
+
 #[server(
     RegisterUser,
     "/api",
@@ -469,16 +564,8 @@ pub async fn register_user(
     passwort: String,
 ) -> Result<AuthUser, ServerFnError> {
     let username = benutzername.trim().to_string();
-    if username.len() < 3 {
-        return Err(ServerFnError::new(
-            "Der Benutzername muss mindestens 3 Zeichen lang sein.",
-        ));
-    }
-    if passwort.len() < 4 {
-        return Err(ServerFnError::new(
-            "Das Passwort muss mindestens 4 Zeichen lang sein.",
-        ));
-    }
+    pruefe_benutzername(&username)?;
+    pruefe_passwort(&passwort)?;
 
     #[cfg(feature = "ssr")]
     {
@@ -515,12 +602,15 @@ pub async fn register_user(
                 id: new_id,
                 benutzername: username.clone(),
                 passwort_hash: pw_hash,
+                ist_admin: false,
+                aktiv: true,
             });
         }
 
         let user = AuthUser {
             id: new_id,
             benutzername: username,
+            ist_admin: false,
         };
         let token = create_signed_session_token(&user.id);
         set_session_cookie(&token, SESSION_TTL_SECS);
