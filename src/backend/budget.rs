@@ -1183,19 +1183,27 @@ pub struct MonatsKosten {
     pub anzahl_buchungen: usize,
     /// Ist dies der laufende Monat? (Für die Hervorhebung in der Übersicht)
     pub ist_aktueller_monat: bool,
+    /// Liegt dieser Monat nach dem laufenden Monat? Dann zeigt die Zeile nur die Prognose.
+    pub in_zukunft: bool,
 }
+
+/// Kleinstes und größtes Jahr, das in der Monatsübersicht geöffnet werden kann.
+pub const JAHR_MIN: i32 = 1900;
+pub const JAHR_MAX: i32 = 2999;
 
 /// Gruppiert Buchungen nach Monat und rechnet die monatlichen Fixkosten und Fixeinnahmen dazu.
 /// Fixkosten und Fixeinnahmen zählen ab ihrem Beginnmonat, solange sie nicht beendet sind; nicht monatliche
 /// Zahlungen werden auf den Monat umgerechnet (z.B. Jahresbetrag / 12).
-/// Die Liste umfasst alle zwölf Monate des Jahres von `bis` (Januar bis Dezember, älteste zuerst).
-/// Monate in der Zukunft enthalten nur die Fixkosten und Fixeinnahmen als Prognose.
+/// Die Liste umfasst alle zwölf Monate des Jahres `jahr` (Januar bis Dezember, älteste zuerst).
+/// `heute` bestimmt den laufenden Monat. Monate nach dem laufenden Monat enthalten nur die
+/// Fixkosten und Fixeinnahmen als Prognose. Ein Jahr in der Zukunft (z.B. 2027) ist daher komplett Prognose.
 pub fn berechne_monatskosten(
     buchungen: &[Buchung],
     fixkosten: &[FixkostenEintrag],
-    bis: NaiveDate,
+    jahr: i32,
+    heute: NaiveDate,
 ) -> Vec<MonatsKosten> {
-    let jahr = bis.year();
+    let laufend = (heute.year(), heute.month());
 
     (1..=12u32)
         .map(|monat| {
@@ -1253,28 +1261,34 @@ pub fn berechne_monatskosten(
                 total_kosten,
                 saldo: einnahmen + summe_fixeinnahmen - total_kosten,
                 anzahl_buchungen,
-                ist_aktueller_monat: monat == bis.month(),
+                ist_aktueller_monat: (jahr, monat) == laufend,
+                in_zukunft: (jahr, monat) > laufend,
             }
         })
         .collect()
 }
 
+/// Monatsübersicht für ein Jahr. `None` bedeutet das laufende Jahr.
 #[server(
     GetMonatskosten,
     "/api",
     input = leptos::server_fn::codec::Json,
     endpoint = "get_monatskosten"
 )]
-pub async fn get_monatskosten() -> Result<Vec<MonatsKosten>, ServerFnError> {
+pub async fn get_monatskosten(jahr: Option<i32>) -> Result<Vec<MonatsKosten>, ServerFnError> {
+    let heute = Local::now().date_naive();
+    let jahr = jahr.unwrap_or(heute.year());
+    if !(JAHR_MIN..=JAHR_MAX).contains(&jahr) {
+        return Err(ServerFnError::new(format!(
+            "Bitte ein Jahr zwischen {JAHR_MIN} und {JAHR_MAX} wählen."
+        )));
+    }
+
     // `get_buchungen` und `get_fixkosten` liefern ausschließlich die Einträge des angemeldeten Benutzers
     let buchungen = get_buchungen().await?;
     let fixkosten = get_fixkosten().await?;
 
-    Ok(berechne_monatskosten(
-        &buchungen,
-        &fixkosten,
-        Local::now().date_naive(),
-    ))
+    Ok(berechne_monatskosten(&buchungen, &fixkosten, jahr, heute))
 }
 
 #[cfg(test)]
@@ -1335,7 +1349,7 @@ mod tests {
             fixeinnahme(1200.0, (2024, 1, 1), Zahlungsperiode::Jaehrlich, FixkostenStatus::Beendet),
         ];
         let bis = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
-        let zeilen = berechne_monatskosten(&buchungen, &liste, bis);
+        let zeilen = berechne_monatskosten(&buchungen, &liste, 2026, bis);
 
         // Januar: Fixkosten nur der Ausgabe-Eintrag, Fixeinnahmen nur der aktive Eintrag
         assert_eq!(zeilen[0].fixkosten, 1000.0);
@@ -1364,7 +1378,7 @@ mod tests {
             fixkosten(500.0, (2020, 1, 1), Zahlungsperiode::Monatlich, FixkostenStatus::Beendet),
         ];
         let bis = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
-        let zeilen = berechne_monatskosten(&[], &liste, bis);
+        let zeilen = berechne_monatskosten(&[], &liste, 2026, bis);
 
         // Januar 2026: nur der monatliche Vertrag. Der jährliche zahlt erst im Dezember, der beendete zählt nicht
         assert_eq!(zeilen[0].fixkosten, 1000.0);
@@ -1393,7 +1407,7 @@ mod tests {
         // Jährlich ab März 2025: 2026 nur im März
         let jaehrlich = fixkosten(1200.0, (2025, 3, 1), Zahlungsperiode::Jaehrlich, FixkostenStatus::Aktiv);
         let liste = vec![monatlich.clone(), vierteljaehrlich.clone(), halbjaehrlich.clone(), jaehrlich.clone()];
-        let zeilen = berechne_monatskosten(&[], &liste, bis);
+        let zeilen = berechne_monatskosten(&[], &liste, 2026, bis);
 
         // Monatsnummern (1 = Januar), in denen ein Vertrag Kosten verursacht
         let monate_von = |id: Uuid| -> Vec<u32> {
@@ -1427,7 +1441,7 @@ mod tests {
         ];
         let bis = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
         let fix = vec![fixkosten(1000.0, (2024, 1, 1), Zahlungsperiode::Monatlich, FixkostenStatus::Aktiv)];
-        let zeilen = berechne_monatskosten(&buchungen, &fix, bis);
+        let zeilen = berechne_monatskosten(&buchungen, &fix, 2026, bis);
 
         // Alle zwölf Monate, älteste zuerst
         assert_eq!(zeilen.len(), 12);
@@ -1456,7 +1470,7 @@ mod tests {
         miete.kategorie_id = Some(kategorie);
         let ohne = fixkosten(10.0, (2024, 1, 1), Zahlungsperiode::Monatlich, FixkostenStatus::Aktiv);
         let bis = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
-        let zeilen = berechne_monatskosten(&[], &[miete.clone(), ohne.clone()], bis);
+        let zeilen = berechne_monatskosten(&[], &[miete.clone(), ohne.clone()], 2026, bis);
 
         let posten = &zeilen[0].fixkosten_posten;
         let miete_posten = posten.iter().find(|p| p.id == miete.id).unwrap();
@@ -1497,7 +1511,7 @@ mod tests {
     #[test]
     fn monatskosten_ohne_buchungen() {
         let bis = NaiveDate::from_ymd_opt(2026, 11, 6).unwrap();
-        let zeilen = berechne_monatskosten(&[], &[], bis);
+        let zeilen = berechne_monatskosten(&[], &[], 2026, bis);
         assert_eq!(zeilen.len(), 12);
         assert_eq!(zeilen[0].monat_name, "Januar 2026");
         assert_eq!(zeilen[11].monat_name, "Dezember 2026");
@@ -1505,6 +1519,41 @@ mod tests {
         // Nur November (Monat von `bis`) ist der aktuelle Monat
         assert_eq!(zeilen.iter().filter(|z| z.ist_aktueller_monat).count(), 1);
         assert!(zeilen[10].ist_aktueller_monat);
+    }
+
+    #[test]
+    fn zukunftsjahr_2027_ist_reine_prognose() {
+        // Heute ist Dezember 2026. Die Übersicht für 2027 ist ein Zukunftsjahr.
+        let heute = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        // Eine Buchung aus 2026 zählt nicht in die Übersicht 2027
+        let buchungen = vec![buchung((2026, 12, 1), 100.0, BuchungsArt::Ausgang)];
+        let fix = vec![fixkosten(1000.0, (2025, 1, 1), Zahlungsperiode::Monatlich, FixkostenStatus::Aktiv)];
+        let zeilen = berechne_monatskosten(&buchungen, &fix, 2027, heute);
+
+        assert_eq!(zeilen.len(), 12);
+        assert_eq!(zeilen[0].monat_name, "Januar 2027");
+        assert!(zeilen.iter().all(|z| z.jahr == 2027));
+        // Alle Monate liegen in der Zukunft, keiner ist der laufende Monat
+        assert!(zeilen.iter().all(|z| z.in_zukunft));
+        assert!(zeilen.iter().all(|z| !z.ist_aktueller_monat));
+        // Nur die Fixkosten fallen an, keine Buchungen
+        assert!(zeilen.iter().all(|z| z.fixkosten == 1000.0 && z.total_kosten == 1000.0));
+        assert!(zeilen.iter().all(|z| z.ausgaben == 0.0 && z.anzahl_buchungen == 0));
+    }
+
+    #[test]
+    fn laufendes_und_vergangenes_jahr_markieren_zukunft() {
+        let heute = NaiveDate::from_ymd_opt(2026, 3, 10).unwrap();
+
+        // Laufendes Jahr: Januar bis März sind nicht Zukunft, März ist der laufende Monat
+        let laufend = berechne_monatskosten(&[], &[], 2026, heute);
+        assert_eq!(laufend.iter().filter(|z| z.in_zukunft).count(), 9);
+        assert!(!laufend[2].in_zukunft && laufend[2].ist_aktueller_monat);
+        assert!(laufend[3].in_zukunft && !laufend[3].ist_aktueller_monat);
+
+        // Vergangenes Jahr: nichts ist Zukunft, nichts ist der laufende Monat
+        let vergangen = berechne_monatskosten(&[], &[], 2025, heute);
+        assert!(vergangen.iter().all(|z| !z.in_zukunft && !z.ist_aktueller_monat));
     }
 
     #[test]
