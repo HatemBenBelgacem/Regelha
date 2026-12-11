@@ -203,6 +203,11 @@ async fn run_schema_init(pool: &PgPool) -> Result<(), sqlx::Error> {
         "UPDATE fixkosten SET beginndatum = DATE '2000-01-01' WHERE beginndatum IS NULL;",
         "ALTER TABLE fixkosten ALTER COLUMN beginndatum SET DEFAULT CURRENT_DATE;",
         "ALTER TABLE fixkosten ALTER COLUMN beginndatum SET NOT NULL;",
+        // Enddatum ist Pflicht. Bestehende Einträge ohne Enddatum erhalten den Platzhalter 31.12.2099,
+        // damit sie wie bisher weiterlaufen. Der Benutzer passt das Enddatum danach selbst an.
+        "ALTER TABLE fixkosten ADD COLUMN IF NOT EXISTS enddatum DATE;",
+        "UPDATE fixkosten SET enddatum = DATE '2099-12-31' WHERE enddatum IS NULL;",
+        "ALTER TABLE fixkosten ALTER COLUMN enddatum SET NOT NULL;",
         "ALTER TABLE fixkosten ADD COLUMN IF NOT EXISTS kuendigungsfrist_monate INTEGER NOT NULL DEFAULT 0;",
         "ALTER TABLE fixkosten ADD COLUMN IF NOT EXISTS zahlungsperiode TEXT NOT NULL DEFAULT 'Monatlich';",
         "ALTER TABLE fixkosten ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'Aktiv';",

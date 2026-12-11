@@ -68,6 +68,8 @@ pub fn FixkostenSection() -> impl IntoView {
     let (buchungstext, set_buchungstext) = signal(String::new());
     let (betrag_input, set_betrag_input) = signal(String::new());
     let (beginndatum, set_beginndatum) = signal(heute_iso());
+    // Enddatum ist Pflicht und hat keinen Standardwert: Der Benutzer wählt es bewusst.
+    let (enddatum, set_enddatum) = signal(String::new());
     let (kuendigungsfrist, set_kuendigungsfrist) = signal(0_i32);
     let (zahlungsperiode, set_zahlungsperiode) = signal(Zahlungsperiode::Monatlich);
     let (status, set_status) = signal(FixkostenStatus::Aktiv);
@@ -174,6 +176,7 @@ pub fn FixkostenSection() -> impl IntoView {
         set_buchungstext.set(f.buchungstext.clone());
         set_betrag_input.set(format!("{:.2}", f.betrag));
         set_beginndatum.set(f.beginndatum.format("%Y-%m-%d").to_string());
+        set_enddatum.set(f.enddatum.format("%Y-%m-%d").to_string());
         set_kuendigungsfrist.set(f.kuendigungsfrist_monate);
         set_zahlungsperiode.set(f.zahlungsperiode);
         set_status.set(f.status);
@@ -190,6 +193,7 @@ pub fn FixkostenSection() -> impl IntoView {
         set_betrag_input.set(String::new());
         set_art.set(neue_art);
         set_beginndatum.set(heute_iso());
+        set_enddatum.set(String::new());
         set_kuendigungsfrist.set(0);
         set_zahlungsperiode.set(Zahlungsperiode::Monatlich);
         set_status.set(FixkostenStatus::Aktiv);
@@ -216,6 +220,7 @@ pub fn FixkostenSection() -> impl IntoView {
                     buchungstext: buchungstext.get(),
                     betrag: val,
                     beginndatum: beginndatum.get(),
+                    enddatum: enddatum.get(),
                     kuendigungsfrist_monate: kuendigungsfrist.get(),
                     zahlungsperiode: zahlungsperiode.get(),
                     status: status.get(),
@@ -367,6 +372,20 @@ pub fn FixkostenSection() -> impl IntoView {
                                 class="input input-bordered w-full"
                                 prop:value=move || beginndatum.get()
                                 on:input=move |ev| set_beginndatum.set(event_target_value(&ev))
+                                required
+                            />
+                        </div>
+
+                        <div>
+                            <label class="label py-1">
+                                <span class="label-text font-medium text-sm">"Enddatum"</span>
+                            </label>
+                            <input
+                                type="date"
+                                class="input input-bordered w-full"
+                                min=move || beginndatum.get()
+                                prop:value=move || enddatum.get()
+                                on:input=move |ev| set_enddatum.set(event_target_value(&ev))
                                 required
                             />
                         </div>
@@ -565,7 +584,7 @@ pub fn FixkostenSection() -> impl IntoView {
                                             <thead>
                                                 <tr class="text-xs uppercase text-base-content/70">
                                                     <th>"Buchungstext"</th>
-                                                    <th>"Beginn"</th>
+                                                    <th>"Laufzeit"</th>
                                                     <th>"Periode"</th>
                                                     <th>"Kündigungsfrist"</th>
                                                     <th>"Status"</th>
@@ -604,6 +623,11 @@ pub fn FixkostenSection() -> impl IntoView {
                                                         } else {
                                                             (format!("CHF {:.2}", f.betrag), "font-semibold text-black")
                                                         };
+                                                        let laufzeit_text = format!(
+                                                            "{} – {}",
+                                                            f.beginndatum.format("%d.%m.%Y"),
+                                                            f.enddatum.format("%d.%m.%Y"),
+                                                        );
                                                         let zeile = f.clone();
                                                         view! {
                                                             <tr class=format!("{zeilen_class} cursor-pointer select-none hover:bg-base-200/60") title="Doppelklick zum Bearbeiten" on:dblclick=move |_| bearbeiten_oeffnen(zeile.clone())>
@@ -617,7 +641,7 @@ pub fn FixkostenSection() -> impl IntoView {
                                                                     <div class="text-xs text-base-content/60">{kategorie_text}</div>
                                                                 </td>
                                                                 <td class="whitespace-nowrap font-mono text-xs text-base-content/80">
-                                                                    {f.beginndatum.format("%d.%m.%Y").to_string()}
+                                                                    {laufzeit_text}
                                                                 </td>
                                                                 <td class="whitespace-nowrap">{f.zahlungsperiode.label()}</td>
                                                                 <td class="whitespace-nowrap">{kuendigungsfrist_text(f.kuendigungsfrist_monate)}</td>

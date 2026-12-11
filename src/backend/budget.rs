@@ -178,6 +178,8 @@ pub struct FixkostenEintrag {
     /// Betrag pro Zahlungsperiode in CHF
     pub betrag: f64,
     pub beginndatum: NaiveDate,
+    /// Letzter Tag der Laufzeit. Der Endmonat zählt noch vollständig mit.
+    pub enddatum: NaiveDate,
     /// Kündigungsfrist in Monaten (0 = jederzeit kündbar)
     pub kuendigungsfrist_monate: i32,
     pub zahlungsperiode: Zahlungsperiode,
@@ -198,6 +200,8 @@ pub struct FixkostenDaten {
     pub betrag: f64,
     /// Datum im Format JJJJ-MM-TT
     pub beginndatum: String,
+    /// Datum im Format JJJJ-MM-TT (Pflicht)
+    pub enddatum: String,
     pub kuendigungsfrist_monate: i32,
     pub zahlungsperiode: Zahlungsperiode,
     pub status: FixkostenStatus,
@@ -217,10 +221,12 @@ impl FixkostenEintrag {
     }
 
     /// Fallen für diesen Eintrag im angegebenen Monat Kosten an?
-    /// (Vertrag hat bis Ende des Monats begonnen und ist nicht beendet.)
+    /// (Die Laufzeit hat in diesem Monat begonnen oder läuft noch, und der Vertrag ist nicht beendet.)
     pub fn zaehlt_im_monat(&self, jahr: i32, monat: u32) -> bool {
         let beginn = (self.beginndatum.year(), self.beginndatum.month());
-        self.status.verursacht_kosten() && beginn <= (jahr, monat)
+        let ende = (self.enddatum.year(), self.enddatum.month());
+        let aktuell = (jahr, monat);
+        self.status.verursacht_kosten() && beginn <= aktuell && aktuell <= ende
     }
 
     /// Wird dieser Eintrag im angegebenen Monat fällig (also bezahlt)?
@@ -234,6 +240,17 @@ impl FixkostenEintrag {
         let aktuell = jahr * 12 + monat as i32;
         (aktuell - beginn) % self.zahlungsperiode.monate() as i32 == 0
     }
+}
+
+/// Prüft die Laufzeit einer Fixkosten- oder Fixeinnahme-Position.
+/// Das Enddatum darf nicht vor dem Beginndatum liegen (am selben Tag ist erlaubt).
+pub fn pruefe_laufzeit(beginn: NaiveDate, ende: NaiveDate) -> Result<(), ServerFnError> {
+    if ende < beginn {
+        return Err(ServerFnError::new(
+            "Das Enddatum darf nicht vor dem Beginndatum liegen.",
+        ));
+    }
+    Ok(())
 }
 
 /// Text für eine Kündigungsfrist in Monaten.
@@ -471,6 +488,7 @@ pub(crate) mod store {
                 buchungstext: "Warmmiete".to_string(),
                 betrag: 980.00,
                 beginndatum: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+                enddatum: NaiveDate::from_ymd_opt(2099, 12, 31).unwrap(),
                 kuendigungsfrist_monate: 3,
                 zahlungsperiode: Zahlungsperiode::Monatlich,
                 status: FixkostenStatus::Aktiv,
@@ -484,6 +502,7 @@ pub(crate) mod store {
                 buchungstext: "Krankenkasse".to_string(),
                 betrag: 345.00,
                 beginndatum: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+                enddatum: NaiveDate::from_ymd_opt(2099, 12, 31).unwrap(),
                 kuendigungsfrist_monate: 3,
                 zahlungsperiode: Zahlungsperiode::Monatlich,
                 status: FixkostenStatus::Aktiv,
@@ -497,6 +516,7 @@ pub(crate) mod store {
                 buchungstext: "Internet & Mobilfunk".to_string(),
                 betrag: 59.90,
                 beginndatum: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+                enddatum: NaiveDate::from_ymd_opt(2027, 6, 30).unwrap(),
                 kuendigungsfrist_monate: 1,
                 zahlungsperiode: Zahlungsperiode::Monatlich,
                 status: FixkostenStatus::Aktiv,
@@ -861,6 +881,7 @@ pub async fn get_fixkosten() -> Result<Vec<FixkostenEintrag>, ServerFnError> {
                     f.buchungstext,
                     f.betrag,
                     f.beginndatum,
+                    f.enddatum,
                     f.kuendigungsfrist_monate,
                     f.zahlungsperiode,
                     f.status,
@@ -886,6 +907,7 @@ pub async fn get_fixkosten() -> Result<Vec<FixkostenEintrag>, ServerFnError> {
                     buchungstext: row.get("buchungstext"),
                     betrag: row.get("betrag"),
                     beginndatum: row.get("beginndatum"),
+                    enddatum: row.get("enddatum"),
                     kuendigungsfrist_monate: row.get("kuendigungsfrist_monate"),
                     zahlungsperiode: Zahlungsperiode::from_db_str(
                         &row.get::<String, _>("zahlungsperiode"),
@@ -923,6 +945,7 @@ pub async fn add_fixkosten(daten: FixkostenDaten) -> Result<FixkostenEintrag, Se
         buchungstext,
         betrag,
         beginndatum,
+        enddatum,
         kuendigungsfrist_monate,
         zahlungsperiode,
         status,
@@ -936,6 +959,8 @@ pub async fn add_fixkosten(daten: FixkostenDaten) -> Result<FixkostenEintrag, Se
         ));
     }
     let beginndatum = parse_datum(&beginndatum, "Bitte ein gültiges Beginndatum auswählen.")?;
+    let enddatum = parse_datum(&enddatum, "Bitte ein gültiges Enddatum auswählen.")?;
+    pruefe_laufzeit(beginndatum, enddatum)?;
 
     #[cfg(feature = "ssr")]
     {
@@ -951,6 +976,7 @@ pub async fn add_fixkosten(daten: FixkostenDaten) -> Result<FixkostenEintrag, Se
             buchungstext: trimmed,
             betrag: betrag.abs(),
             beginndatum,
+            enddatum,
             kuendigungsfrist_monate,
             zahlungsperiode,
             status,
@@ -964,14 +990,15 @@ pub async fn add_fixkosten(daten: FixkostenDaten) -> Result<FixkostenEintrag, Se
             sqlx::query(
                 r#"
                 INSERT INTO fixkosten
-                    (id, buchungstext, betrag, beginndatum, kuendigungsfrist_monate, zahlungsperiode, status, art, kategorie_id, benutzer_id)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                    (id, buchungstext, betrag, beginndatum, enddatum, kuendigungsfrist_monate, zahlungsperiode, status, art, kategorie_id, benutzer_id)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
                 "#,
             )
             .bind(eintrag.id)
             .bind(&eintrag.buchungstext)
             .bind(eintrag.betrag)
             .bind(eintrag.beginndatum)
+            .bind(eintrag.enddatum)
             .bind(eintrag.kuendigungsfrist_monate)
             .bind(eintrag.zahlungsperiode.as_str())
             .bind(eintrag.status.as_str())
@@ -1007,6 +1034,7 @@ pub async fn update_fixkosten(id: Uuid, daten: FixkostenDaten) -> Result<(), Ser
         buchungstext,
         betrag,
         beginndatum,
+        enddatum,
         kuendigungsfrist_monate,
         zahlungsperiode,
         status,
@@ -1020,6 +1048,8 @@ pub async fn update_fixkosten(id: Uuid, daten: FixkostenDaten) -> Result<(), Ser
         ));
     }
     let beginn = parse_datum(&beginndatum, "Bitte ein gültiges Beginndatum auswählen.")?;
+    let ende = parse_datum(&enddatum, "Bitte ein gültiges Enddatum auswählen.")?;
+    pruefe_laufzeit(beginn, ende)?;
 
     #[cfg(feature = "ssr")]
     {
@@ -1034,15 +1064,16 @@ pub async fn update_fixkosten(id: Uuid, daten: FixkostenDaten) -> Result<(), Ser
             sqlx::query(
                 r#"
                 UPDATE fixkosten
-                SET buchungstext = $1, betrag = $2, beginndatum = $3,
-                    kuendigungsfrist_monate = $4, zahlungsperiode = $5, status = $6,
-                    art = $7, kategorie_id = $8
-                WHERE id = $9 AND benutzer_id = $10
+                SET buchungstext = $1, betrag = $2, beginndatum = $3, enddatum = $4,
+                    kuendigungsfrist_monate = $5, zahlungsperiode = $6, status = $7,
+                    art = $8, kategorie_id = $9
+                WHERE id = $10 AND benutzer_id = $11
                 "#,
             )
             .bind(&trimmed)
             .bind(betrag.abs())
             .bind(beginn)
+            .bind(ende)
             .bind(kuendigungsfrist_monate)
             .bind(zahlungsperiode.as_str())
             .bind(status.as_str())
@@ -1065,6 +1096,7 @@ pub async fn update_fixkosten(id: Uuid, daten: FixkostenDaten) -> Result<(), Ser
             f.buchungstext = trimmed;
             f.betrag = betrag.abs();
             f.beginndatum = beginn;
+            f.enddatum = ende;
             f.kuendigungsfrist_monate = kuendigungsfrist_monate;
             f.zahlungsperiode = zahlungsperiode;
             f.status = status;
@@ -1192,7 +1224,7 @@ pub const JAHR_MIN: i32 = 1900;
 pub const JAHR_MAX: i32 = 2999;
 
 /// Gruppiert Buchungen nach Monat und rechnet die monatlichen Fixkosten und Fixeinnahmen dazu.
-/// Fixkosten und Fixeinnahmen zählen ab ihrem Beginnmonat, solange sie nicht beendet sind; nicht monatliche
+/// Fixkosten und Fixeinnahmen zählen vom Beginnmonat bis zum Endmonat (inklusive), solange sie nicht beendet sind; nicht monatliche
 /// Zahlungen werden auf den Monat umgerechnet (z.B. Jahresbetrag / 12).
 /// Die Liste umfasst alle zwölf Monate des Jahres `jahr` (Januar bis Dezember, älteste zuerst).
 /// `heute` bestimmt den laufenden Monat. Monate nach dem laufenden Monat enthalten nur die
@@ -1318,6 +1350,8 @@ mod tests {
             buchungstext: "Test".to_string(),
             betrag,
             beginndatum: NaiveDate::from_ymd_opt(beginn.0, beginn.1, beginn.2).unwrap(),
+            // Standard in den Tests: läuft weit in der Zukunft, damit er die Monate nicht begrenzt
+            enddatum: NaiveDate::from_ymd_opt(2099, 12, 31).unwrap(),
             kuendigungsfrist_monate: 3,
             zahlungsperiode: periode,
             status,
@@ -1609,6 +1643,53 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(filtere_fixkosten(&liste, &filter), vec![von, bis]);
+    }
+
+    /// Setzt das Enddatum eines Testeintrags.
+    fn mit_ende(mut eintrag: FixkostenEintrag, ende: (i32, u32, u32)) -> FixkostenEintrag {
+        eintrag.enddatum = NaiveDate::from_ymd_opt(ende.0, ende.1, ende.2).unwrap();
+        eintrag
+    }
+
+    #[test]
+    fn enddatum_begrenzt_die_monate_und_der_endmonat_zaehlt_mit() {
+        // Monatlich von Januar 2025 bis 15. März 2026
+        let vertrag = mit_ende(
+            fixkosten(1000.0, (2025, 1, 1), Zahlungsperiode::Monatlich, FixkostenStatus::Aktiv),
+            (2026, 3, 15),
+        );
+        assert!(!vertrag.zaehlt_im_monat(2024, 12));
+        assert!(vertrag.zaehlt_im_monat(2025, 1));
+        // Der Endmonat März 2026 zählt noch vollständig mit
+        assert!(vertrag.zaehlt_im_monat(2026, 3));
+        // Nach dem Endmonat fallen keine Kosten mehr an
+        assert!(!vertrag.zaehlt_im_monat(2026, 4));
+
+        let heute = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
+        let zeilen = berechne_monatskosten(&[], &[vertrag], 2026, heute);
+        assert_eq!(zeilen[2].fixkosten, 1000.0);
+        assert_eq!(zeilen[3].fixkosten, 0.0);
+    }
+
+    #[test]
+    fn enddatum_verhindert_spaetere_zahlungen() {
+        // Jährlich im März, Laufzeit bis 28. Februar 2026: Die Zahlung im März 2026 entfällt
+        let jaehrlich = mit_ende(
+            fixkosten(1200.0, (2025, 3, 1), Zahlungsperiode::Jaehrlich, FixkostenStatus::Aktiv),
+            (2026, 2, 28),
+        );
+        assert!(jaehrlich.faellig_im_monat(2025, 3));
+        assert!(!jaehrlich.faellig_im_monat(2026, 3));
+    }
+
+    #[test]
+    fn laufzeit_enddatum_nicht_vor_beginn() {
+        let beginn = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
+        // Gleicher Tag und späteres Datum sind erlaubt
+        assert!(pruefe_laufzeit(beginn, beginn).is_ok());
+        assert!(pruefe_laufzeit(beginn, NaiveDate::from_ymd_opt(2027, 4, 30).unwrap()).is_ok());
+        // Ein Enddatum vor dem Beginn wird abgelehnt
+        assert!(pruefe_laufzeit(beginn, NaiveDate::from_ymd_opt(2026, 4, 30).unwrap()).is_err());
     }
 
     #[test]
