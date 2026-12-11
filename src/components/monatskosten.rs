@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use uuid::Uuid;
 
-use crate::backend::budget::{get_monatskosten, FixkostenPosten, MonatsKosten};
+use crate::backend::budget::{get_monatskosten, FixkostenPosten, MonatsKosten, JAHR_MAX, JAHR_MIN};
 use crate::backend::kategorien::{get_kategorien, kategorie_name, Kategorie};
 
 /// Formatiert einen Saldo mit Vorzeichen (z.B. "+ CHF 12.00" / "- CHF 3.50").
@@ -343,13 +343,14 @@ fn monatstabelle(monate: Vec<MonatsKosten>, kategorien: Vec<Kategorie>) -> impl 
     // Position der Spalte des laufenden Monats. Die Entscheidung trifft der Server, damit Server und Browser gleich rendern.
     let aktuell = monate.iter().position(|m| m.ist_aktueller_monat);
 
-    // Der Durchschnitt zählt nur Monate bis zum aktuellen Monat. Zukunftsmonate enthalten nur die Prognose.
-    let vergangene: Vec<&MonatsKosten> = monate
-        .iter()
-        .take(aktuell.map_or(0, |i| i + 1))
-        .collect();
-    let anzahl_monate = vergangene.len().max(1) as f64;
-    let total_summe: f64 = vergangene.iter().map(|m| m.total_kosten).sum();
+    // Der Durchschnitt zählt nur Monate bis zum laufenden Monat. Liegt das ganze Jahr in der Zukunft,
+    // ist der Durchschnitt eine Prognose über alle zwölf Monate.
+    let bisher: Vec<&MonatsKosten> = monate.iter().filter(|m| !m.in_zukunft).collect();
+    let prognose = bisher.is_empty();
+    let basis: Vec<&MonatsKosten> = if prognose { monate.iter().collect() } else { bisher };
+    let anzahl_monate = basis.len().max(1) as f64;
+    let total_summe: f64 = basis.iter().map(|m| m.total_kosten).sum();
+    let durchschnitt_titel = if prognose { "Ø Prognose" } else { "Ø Kosten" };
     let summen = vec![
         summen_zeile(
             "Einnahmen",
@@ -381,7 +382,7 @@ fn monatstabelle(monate: Vec<MonatsKosten>, kategorien: Vec<Kategorie>) -> impl 
         ),
         summen_zeile(
             "Total Kosten",
-            format!("Ø Kosten: CHF {:.2} / Monat", total_summe / anzahl_monate),
+            format!("{durchschnitt_titel}: CHF {:.2} / Monat", total_summe / anzahl_monate),
             monate.iter().map(|m| m.total_kosten).collect(),
             |_: f64| "text-right font-bold whitespace-nowrap",
             betrag_text,
@@ -438,47 +439,107 @@ fn monatstabelle(monate: Vec<MonatsKosten>, kategorien: Vec<Kategorie>) -> impl 
 
 #[component]
 pub fn MonatskostenSection() -> impl IntoView {
-    let monate_resource = Resource::new(|| (), |_| get_monatskosten());
+    // None = laufendes Jahr. Der Server entscheidet dann, welches Jahr das ist.
+    let (jahr, set_jahr) = signal(None::<i32>);
+    let (jahr_eingabe, set_jahr_eingabe) = signal(String::new());
+    let (eingabe_fehler, set_eingabe_fehler) = signal(None::<&'static str>);
+
+    let monate_resource = Resource::new(move || jahr.get(), get_monatskosten);
     let kategorien_resource = Resource::new(|| (), |_| get_kategorien());
+
+    // Übernimmt das eingetippte Jahr und lädt die Übersicht dafür neu
+    let jahr_oeffnen = move || match jahr_eingabe.get().trim().parse::<i32>() {
+        Ok(neues_jahr) if (JAHR_MIN..=JAHR_MAX).contains(&neues_jahr) => {
+            set_eingabe_fehler.set(None);
+            set_jahr.set(Some(neues_jahr));
+        }
+        _ => set_eingabe_fehler.set(Some("Bitte ein Jahr zwischen 1900 und 2999 eingeben.")),
+    };
 
     view! {
         <section class="card bg-base-100 shadow-sm border border-base-300">
             <div class="card-body p-4 sm:p-6 space-y-6">
-                <div>
-                    <h2 class="card-title text-lg sm:text-xl">"Kosten pro Monat"</h2>
-                    <p class="text-xs sm:text-sm text-base-content/70">
-                        "Übersicht über das ganze Jahr: Einnahmen, Ausgaben, Fixkosten und Fixeinnahmen nach Kategorien in CHF"
-                    </p>
+                <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+                    <div>
+                        <h2 class="card-title text-lg sm:text-xl">"Kosten pro Monat"</h2>
+                        <p class="text-xs sm:text-sm text-base-content/70">
+                            "Übersicht über das ganze Jahr: Einnahmen, Ausgaben, Fixkosten und Fixeinnahmen nach Kategorien in CHF"
+                        </p>
+                    </div>
+
+                    <form
+                        class="flex flex-wrap items-end gap-2"
+                        on:submit=move |ev| {
+                            ev.prevent_default();
+                            jahr_oeffnen();
+                        }
+                    >
+                        <label class="flex flex-col gap-1">
+                            <span class="text-xs text-base-content/70">"Jahr"</span>
+                            <input
+                                type="number"
+                                inputmode="numeric"
+                                min=JAHR_MIN
+                                max=JAHR_MAX
+                                placeholder="z. B. 2027"
+                                class="input input-sm w-32"
+                                prop:value=move || jahr_eingabe.get()
+                                on:input=move |ev| set_jahr_eingabe.set(event_target_value(&ev))
+                            />
+                        </label>
+                        <button type="submit" class="btn btn-primary btn-sm">"Jahr eröffnen"</button>
+                        {move || eingabe_fehler.get().map(|text| view! {
+                            <span class="w-full text-xs text-error">{text}</span>
+                        })}
+                    </form>
                 </div>
 
-                <div class="overflow-x-auto rounded-box border border-base-300">
-                    <Suspense fallback=move || view! {
-                        <div class="flex justify-center p-8">
-                            <span class="loading loading-spinner loading-md text-primary"></span>
-                        </div>
-                    }>
-                        {move || {
-                            let kategorien = kategorien_resource.get();
-                            monate_resource.get().map(|res| match (res, kategorien) {
-                                (Ok(monate), Some(Ok(kategorien))) => monatstabelle(monate, kategorien).into_any(),
-                                (Err(err), _) => view! {
-                                    <div class="alert alert-error">
-                                        <span>{format!("Fehler beim Laden der Monatsübersicht: {err}")}</span>
+                <Suspense fallback=move || view! {
+                    <div class="flex justify-center p-8">
+                        <span class="loading loading-spinner loading-md text-primary"></span>
+                    </div>
+                }>
+                    {move || {
+                        let kategorien = kategorien_resource.get();
+                        monate_resource.get().map(|res| match (res, kategorien) {
+                            (Ok(monate), Some(Ok(kategorien))) => {
+                                let jahr_anzeige = monate.first().map_or(0, |m| m.jahr);
+                                // Liegt das ganze Jahr in der Zukunft, zeigt die Tabelle nur eine Prognose
+                                let zukunftsjahr = monate.iter().all(|m| m.in_zukunft);
+                                view! {
+                                    <div class="space-y-1">
+                                        <h3 class="font-semibold text-base sm:text-lg">
+                                            {format!("Übersicht für das Jahr {jahr_anzeige}")}
+                                        </h3>
+                                        {zukunftsjahr.then(|| view! {
+                                            <p class="text-xs text-base-content/70">
+                                                "Dieses Jahr liegt in der Zukunft. Angezeigt werden nur die Fixkosten und Fixeinnahmen als Prognose."
+                                            </p>
+                                        })}
                                     </div>
-                                }.into_any(),
-                                (_, Some(Err(err))) => view! {
-                                    <div class="alert alert-error">
-                                        <span>{format!("Fehler beim Laden der Kategorien: {err}")}</span>
+                                    <div class="overflow-x-auto rounded-box border border-base-300">
+                                        {monatstabelle(monate, kategorien)}
                                     </div>
-                                }.into_any(),
-                                _ => ().into_any(),
-                            })
-                        }}
-                    </Suspense>
-                </div>
+                                }
+                                .into_any()
+                            }
+                            (Err(err), _) => view! {
+                                <div class="alert alert-error">
+                                    <span>{format!("Fehler beim Laden der Monatsübersicht: {err}")}</span>
+                                </div>
+                            }.into_any(),
+                            (_, Some(Err(err))) => view! {
+                                <div class="alert alert-error">
+                                    <span>{format!("Fehler beim Laden der Kategorien: {err}")}</span>
+                                </div>
+                            }.into_any(),
+                            _ => ().into_any(),
+                        })
+                    }}
+                </Suspense>
 
                 <p class="text-xs text-base-content/60">
-                    "Total Kosten = Ausgaben + Fixkosten. Saldo = Einnahmen + Fixeinnahmen − Total Kosten. Fixkosten und Fixeinnahmen sind nach Kategorie gruppiert; die Zeile einer Kategorie zeigt die Summe ihrer Posten je Monat. Ohne Kategorie steht ganz unten. Der laufende Monat ist hervorgehoben. Fixkosten und Fixeinnahmen zählen ab ihrem Beginnmonat, solange sie nicht beendet sind. Vierteljährliche Zahlungen erscheinen alle 3 Monate, halbjährliche alle 6 Monate und jährliche nur einmal im Jahr, jeweils ab dem Beginnmonat und mit dem vollen Betrag. Ein Strich (–) bedeutet: In diesem Monat fällt dafür nichts an. Ab dem aktuellen Monat zeigt die Tabelle nur die Fixkosten und Fixeinnahmen als Prognose."
+                    "Total Kosten = Ausgaben + Fixkosten. Saldo = Einnahmen + Fixeinnahmen − Total Kosten. Fixkosten und Fixeinnahmen sind nach Kategorie gruppiert; die Zeile einer Kategorie zeigt die Summe ihrer Posten je Monat. Ohne Kategorie steht ganz unten. Der laufende Monat ist hervorgehoben. Fixkosten und Fixeinnahmen zählen ab ihrem Beginnmonat, solange sie nicht beendet sind. Vierteljährliche Zahlungen erscheinen alle 3 Monate, halbjährliche alle 6 Monate und jährliche nur einmal im Jahr, jeweils ab dem Beginnmonat und mit dem vollen Betrag. Ein Strich (–) bedeutet: In diesem Monat fällt dafür nichts an. Nach dem laufenden Monat zeigt die Tabelle nur die Fixkosten und Fixeinnahmen als Prognose."
                 </p>
             </div>
         </section>
